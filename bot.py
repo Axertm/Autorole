@@ -42,6 +42,7 @@ Slash Commands
     /remove_word word        Remove a trigger word
     /list_words              List all configured word -> role triggers
     /clear_words              Remove all triggers configured for this server
+    /verify                   Instantly re-check your OWN status/bio right now
     /check_member [member]    Re-check a member's status/bio right now
     /check_all                Re-check every member in the server right now
 
@@ -53,14 +54,19 @@ triggers, so manually assigned roles are never touched.
 Bio caveat
 ----------
 Discord's official bot API does not send an event when a user edits their
-profile bio, and does not expose it through normal Member/User objects.
-This bot fetches the bio through the same (undocumented) profile endpoint
-Discord's own client uses. Because there is no push event for it, bios
-are only re-checked periodically (every BIO_CHECK_INTERVAL_MINUTES) and
-whenever /check_member or /check_all is run, not instantly like the
-status text. Since this endpoint is undocumented, it could change or be
-rate-limited by Discord without notice; the bot fails gracefully (simply
-ignores the bio) if it stops working.
+profile bio, and does not expose it through normal Member/User objects, so
+there is no way for any bot to be pushed a bio change instantly and
+automatically. This bot fetches the bio through the same (undocumented)
+profile endpoint Discord's own client uses, and reacts as follows:
+    - Status text changes: detected and applied instantly (real gateway event).
+    - Bio changes: applied instantly the moment a member runs /verify (or an
+      admin runs /check_member or /check_all) - tell members to run /verify
+      right after editing their bio to get the role immediately.
+    - Passive fallback: every BIO_CHECK_INTERVAL_MINUTES, all members are
+      re-checked automatically even if nobody runs a command.
+Since the profile endpoint is undocumented, it could change or be
+rate-limited by Discord without notice; failures are logged to the console
+and the bot simply skips the bio for that check rather than crashing.
 """
 
 import asyncio
@@ -127,22 +133,39 @@ class WordRoleBot(commands.Bot):
                 return activity.name.lower()
         return ""
 
-    async def fetch_bio(self, user_id: int) -> str:
-        """Fetch a user's profile "About Me" bio via Discord's undocumented
-        profile endpoint. Returns "" if it is unavailable for any reason."""
+    async def fetch_bio(self, user_id: int, guild_id: Optional[int] = None) -> str:
+        """Fetch a user's profile "About Me" bio (global and, if available,
+        the per-server bio) via Discord's undocumented profile endpoint.
+        Returns "" if it is unavailable for any reason."""
         try:
             route = discord.http.Route("GET", "/users/{user_id}/profile", user_id=user_id)
-            data = await self.http.request(route)
-        except Exception:
+            params = {"with_mutual_guilds": "false", "with_mutual_friends_count": "false"}
+            if guild_id is not None:
+                params["guild_id"] = guild_id
+            data = await self.http.request(route, params=params)
+        except discord.HTTPException as exc:
+            print(f"[bio-fetch] Could not fetch profile for user {user_id}: {exc.status} {exc.text}")
+            return ""
+        except Exception as exc:
+            print(f"[bio-fetch] Unexpected error fetching profile for user {user_id}: {exc!r}")
             return ""
 
-        user_data = data.get("user") or {}
-        bio = user_data.get("bio") or data.get("bio") or ""
-        return bio.lower()
+        pieces = []
+        for container_key in ("user_profile", "user"):
+            container = data.get(container_key) or {}
+            if container.get("bio"):
+                pieces.append(container["bio"])
+        guild_profile = data.get("guild_member_profile") or {}
+        if guild_profile.get("bio"):
+            pieces.append(guild_profile["bio"])
+        if not pieces and data.get("bio"):
+            pieces.append(data["bio"])
+
+        return " ".join(pieces).lower()
 
     async def get_profile_text(self, member: discord.Member) -> str:
         status_text = self.get_custom_status_text(member)
-        bio_text = await self.fetch_bio(member.id)
+        bio_text = await self.fetch_bio(member.id, guild_id=member.guild.id)
         return f"{status_text} {bio_text}"
 
     def matched_role_ids(self, guild_id: int, profile_text: str) -> set:
@@ -318,6 +341,24 @@ async def check_member(interaction: discord.Interaction, member: Optional[discor
 
     await bot.sync_member_roles(target)
     await interaction.response.send_message(f"Checked status/bio for {target.mention} and updated roles if needed.", ephemeral=True)
+
+
+@bot.tree.command(name="verify", description="Instantly re-check your own status and bio and get any matching role right away")
+async def verify(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message("This command can only be used in a server.", ephemeral=True)
+        return
+
+    target = interaction.guild.get_member(interaction.user.id)
+    if target is None:
+        await interaction.response.send_message("Could not find your member data, please try again.", ephemeral=True)
+        return
+
+    await bot.sync_member_roles(target)
+    await interaction.response.send_message(
+        "Done! Your status and bio were just checked and your roles updated instantly if a trigger word matched.",
+        ephemeral=True,
+    )
 
 
 @bot.tree.command(name="check_all", description="Re-check every member's status and bio against the triggers right now")

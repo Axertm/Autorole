@@ -50,6 +50,7 @@ its trigger words are present anymore.
 | `/remove_word word` | Remove a trigger word |
 | `/list_words` | List all configured word → role triggers |
 | `/clear_words` | Remove all triggers configured for this server |
+| `/verify` | Instantly re-check **your own** status/bio and get the role right away |
 | `/check_member [member]` | Re-check a member's status/bio right now |
 | `/check_all` | Re-check every member in the server right now |
 
@@ -63,14 +64,25 @@ Roles** permission.
 ## Bio caveat
 
 Discord's official bot API doesn't send an event when a user edits their
-profile bio, and doesn't expose it through normal Member/User objects.
-This bot fetches the bio through the same (undocumented) profile endpoint
-Discord's own client uses. Because there's no push event for it, bios are
-only re-checked periodically (every `BIO_CHECK_INTERVAL_MINUTES`) and
-whenever `/check_member` or `/check_all` is run — not instantly like the
-status text. Since this endpoint is undocumented, it could change or be
-rate-limited by Discord without notice; the bot fails gracefully (simply
-ignores the bio) if it stops working.
+profile bio, and doesn't expose it through normal Member/User objects — no
+bot can be pushed a bio change instantly and automatically, that's a
+platform limitation, not something this bot can work around. This bot
+fetches the bio through the same (undocumented) profile endpoint Discord's
+own client uses (including the per-server bio, if the member set one), and
+reacts like this:
+
+- **Status text changes** — detected and applied instantly via a real
+  gateway event.
+- **Bio changes** — applied instantly the moment the member runs
+  `/verify` (or an admin runs `/check_member`/`/check_all`). Tell members
+  to run `/verify` right after editing their bio to get the role
+  immediately.
+- **Passive fallback** — every `BIO_CHECK_INTERVAL_MINUTES`, all members
+  are automatically re-checked even if nobody runs a command.
+
+Since this endpoint is undocumented, it could change or be rate-limited by
+Discord without notice; failures are logged to the console and the bot
+simply skips the bio for that check rather than crashing.
 
 ## Data
 
