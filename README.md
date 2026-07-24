@@ -17,16 +17,20 @@ its trigger words are present anymore.
    - **SERVER MEMBERS INTENT**
    - **PRESENCE INTENT**
 
-3. Set your bot token as an environment variable:
-   ```bash
-   export DISCORD_BOT_TOKEN="your-token-here"
+3. Edit `config.json` and set your bot token:
+   ```json
+   {
+     "discord_bot_token": "your-token-here",
+     "bio_check_interval_minutes": 5
+   }
    ```
+   `bio_check_interval_minutes` controls how often bios are re-checked
+   (see "Bio caveat" below).
 
-   Optionally configure how often bios are re-checked, in minutes
-   (default 5):
-   ```bash
-   export BIO_CHECK_INTERVAL_MINUTES="5"
-   ```
+   Both values can also be supplied via the `DISCORD_BOT_TOKEN` /
+   `BIO_CHECK_INTERVAL_MINUTES` environment variables, which take
+   priority over `config.json` if set. **Never commit a real token to
+   version control** — keep `config.json` local once you've filled it in.
 
 4. Invite the bot with the `applications.commands` and `bot` scopes and
    grant it the **Manage Roles** permission. Make sure the bot's own role

@@ -17,12 +17,16 @@ Setup
        - SERVER MEMBERS INTENT
        - PRESENCE INTENT
 
-3. Set your bot token as an environment variable before running:
-       export DISCORD_BOT_TOKEN="your-token-here"
+3. Edit config.json next to this file and set your bot token:
+       {
+         "discord_bot_token": "your-token-here",
+         "bio_check_interval_minutes": 5
+       }
 
-   Optionally configure how often bios are re-checked (see "Bio caveat"
-   below) in minutes (default 5):
-       export BIO_CHECK_INTERVAL_MINUTES="5"
+   "bio_check_interval_minutes" controls how often bios are re-checked
+   (see "Bio caveat" below). Both values can also be supplied via the
+   DISCORD_BOT_TOKEN / BIO_CHECK_INTERVAL_MINUTES environment variables,
+   which take priority over config.json if set.
 
 4. Invite the bot with the "applications.commands" and "bot" scopes and
    grant it the "Manage Roles" permission. Make sure the bot's own role
@@ -69,9 +73,26 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-BIO_CHECK_INTERVAL_MINUTES = int(os.environ.get("BIO_CHECK_INTERVAL_MINUTES", "5"))
-
+CONFIG_FILE = Path(__file__).with_name("config.json")
 DATA_FILE = Path(__file__).with_name("triggers.json")
+
+
+def load_config() -> Dict[str, object]:
+    config: Dict[str, object] = {"discord_bot_token": None, "bio_check_interval_minutes": 5}
+    if CONFIG_FILE.exists():
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            config.update(json.load(f))
+
+    if os.environ.get("DISCORD_BOT_TOKEN"):
+        config["discord_bot_token"] = os.environ["DISCORD_BOT_TOKEN"]
+    if os.environ.get("BIO_CHECK_INTERVAL_MINUTES"):
+        config["bio_check_interval_minutes"] = int(os.environ["BIO_CHECK_INTERVAL_MINUTES"])
+
+    return config
+
+
+CONFIG = load_config()
+BIO_CHECK_INTERVAL_MINUTES = int(CONFIG["bio_check_interval_minutes"])
 
 
 def load_data() -> Dict[str, Dict[str, int]]:
@@ -327,7 +348,10 @@ async def permission_error_handler(interaction: discord.Interaction, error: app_
 
 
 if __name__ == "__main__":
-    token = os.environ.get("DISCORD_BOT_TOKEN")
-    if not token:
-        raise SystemExit("Please set the DISCORD_BOT_TOKEN environment variable before running the bot.")
+    token = CONFIG["discord_bot_token"]
+    if not token or token == "YOUR_BOT_TOKEN_HERE":
+        raise SystemExit(
+            "Please set your bot token in config.json (discord_bot_token) "
+            "or the DISCORD_BOT_TOKEN environment variable before running the bot."
+        )
     bot.run(token)
