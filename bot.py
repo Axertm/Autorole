@@ -3,8 +3,10 @@
 Discord Word-to-Role Bot
 =========================
 
-A single-file Discord bot that watches members' custom status text and
-automatically grants a role when a configured trigger word appears in it.
+A single-file Discord bot that watches members' custom status text AND
+their profile "About Me" bio, and automatically grants a role when a
+configured trigger word appears in either one. The role is removed again
+as soon as none of its trigger words are present anymore.
 
 Setup
 -----
@@ -17,6 +19,10 @@ Setup
 
 3. Set your bot token as an environment variable before running:
        export DISCORD_BOT_TOKEN="your-token-here"
+
+   Optionally configure how often bios are re-checked (see "Bio caveat"
+   below) in minutes (default 15):
+       export BIO_CHECK_INTERVAL_MINUTES="15"
 
 4. Invite the bot with the "applications.commands" and "bot" scopes and
    grant it the "Manage Roles" permission. Make sure the bot's own role
@@ -32,24 +38,38 @@ Slash Commands
     /remove_word word        Remove a trigger word
     /list_words              List all configured word -> role triggers
     /clear_words              Remove all triggers configured for this server
-    /check_member [member]    Re-check a member's status right now
+    /check_member [member]    Re-check a member's status/bio right now
     /check_all                Re-check every member in the server right now
 
 All matching is case-insensitive and matches the word as a substring of
-the member's custom status text. Roles are only added/removed by the bot
-for roles that are actually registered as triggers, so manually assigned
-roles are never touched.
+the member's custom status text and/or profile bio. Roles are only
+added/removed by the bot for roles that are actually registered as
+triggers, so manually assigned roles are never touched.
+
+Bio caveat
+----------
+Discord's official bot API does not send an event when a user edits their
+profile bio, and does not expose it through normal Member/User objects.
+This bot fetches the bio through the same (undocumented) profile endpoint
+Discord's own client uses. Because there is no push event for it, bios
+are only re-checked periodically (every BIO_CHECK_INTERVAL_MINUTES) and
+whenever /check_member or /check_all is run, not instantly like the
+status text. Since this endpoint is undocumented, it could change or be
+rate-limited by Discord without notice; the bot fails gracefully (simply
+ignores the bio) if it stops working.
 """
 
+import asyncio
 import json
 import os
-import re
 from pathlib import Path
 from typing import Dict, Optional
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
+
+BIO_CHECK_INTERVAL_MINUTES = int(os.environ.get("BIO_CHECK_INTERVAL_MINUTES", "15"))
 
 DATA_FILE = Path(__file__).with_name("triggers.json")
 
@@ -86,10 +106,28 @@ class WordRoleBot(commands.Bot):
                 return activity.name.lower()
         return ""
 
-    def matched_role_ids(self, guild_id: int, status_text: str) -> set:
+    async def fetch_bio(self, user_id: int) -> str:
+        """Fetch a user's profile "About Me" bio via Discord's undocumented
+        profile endpoint. Returns "" if it is unavailable for any reason."""
+        try:
+            route = discord.http.Route("GET", "/users/{user_id}/profile", user_id=user_id)
+            data = await self.http.request(route)
+        except Exception:
+            return ""
+
+        user_data = data.get("user") or {}
+        bio = user_data.get("bio") or data.get("bio") or ""
+        return bio.lower()
+
+    async def get_profile_text(self, member: discord.Member) -> str:
+        status_text = self.get_custom_status_text(member)
+        bio_text = await self.fetch_bio(member.id)
+        return f"{status_text} {bio_text}"
+
+    def matched_role_ids(self, guild_id: int, profile_text: str) -> set:
         matched = set()
         for word, role_id in self.guild_triggers(guild_id).items():
-            if word in status_text:
+            if word in profile_text:
                 matched.add(role_id)
         return matched
 
@@ -102,8 +140,8 @@ class WordRoleBot(commands.Bot):
             return
 
         managed_role_ids = set(guild_triggers.values())
-        status_text = self.get_custom_status_text(member)
-        desired = self.matched_role_ids(member.guild.id, status_text)
+        profile_text = await self.get_profile_text(member)
+        desired = self.matched_role_ids(member.guild.id, profile_text)
         current_managed = {role.id for role in member.roles if role.id in managed_role_ids}
 
         to_add_ids = desired - current_managed
@@ -134,6 +172,8 @@ async def on_ready():
             continue
         for member in guild.members:
             await bot.sync_member_roles(member)
+    if not periodic_bio_check.is_running():
+        periodic_bio_check.start()
 
 
 @bot.event
@@ -141,8 +181,27 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
     await bot.sync_member_roles(after)
 
 
-@bot.tree.command(name="add_word", description="Add a word that grants a role when found in a member's status")
-@app_commands.describe(word="The word to look for in the status (case-insensitive)", role="The role to grant when the word is found")
+@tasks.loop(minutes=BIO_CHECK_INTERVAL_MINUTES)
+async def periodic_bio_check():
+    """Bios have no push event, so re-check them on a timer. Requests are
+    spaced out to be gentle on the undocumented profile endpoint."""
+    for guild in bot.guilds:
+        if not bot.guild_triggers(guild.id):
+            continue
+        for member in guild.members:
+            if member.bot:
+                continue
+            await bot.sync_member_roles(member)
+            await asyncio.sleep(1)
+
+
+@periodic_bio_check.before_loop
+async def before_periodic_bio_check():
+    await bot.wait_until_ready()
+
+
+@bot.tree.command(name="add_word", description="Add a word that grants a role when found in a member's status or bio")
+@app_commands.describe(word="The word to look for in the status/bio (case-insensitive)", role="The role to grant when the word is found")
 @app_commands.checks.has_permissions(manage_roles=True)
 async def add_word(interaction: discord.Interaction, word: str, role: discord.Role):
     if interaction.guild is None:
@@ -167,7 +226,7 @@ async def add_word(interaction: discord.Interaction, word: str, role: discord.Ro
     save_data(bot.triggers)
 
     await interaction.response.send_message(
-        f"Added trigger: status containing **{normalized_word}** will now grant {role.mention}.",
+        f"Added trigger: status or bio containing **{normalized_word}** will now grant {role.mention}.",
         ephemeral=True,
     )
 
@@ -224,7 +283,7 @@ async def clear_words(interaction: discord.Interaction):
     await interaction.response.send_message("All triggers for this server have been removed.", ephemeral=True)
 
 
-@bot.tree.command(name="check_member", description="Re-check a member's status against the triggers right now")
+@bot.tree.command(name="check_member", description="Re-check a member's status and bio against the triggers right now")
 @app_commands.describe(member="The member to check (defaults to yourself)")
 async def check_member(interaction: discord.Interaction, member: Optional[discord.Member] = None):
     if interaction.guild is None:
@@ -237,10 +296,10 @@ async def check_member(interaction: discord.Interaction, member: Optional[discor
         return
 
     await bot.sync_member_roles(target)
-    await interaction.response.send_message(f"Checked status for {target.mention} and updated roles if needed.", ephemeral=True)
+    await interaction.response.send_message(f"Checked status/bio for {target.mention} and updated roles if needed.", ephemeral=True)
 
 
-@bot.tree.command(name="check_all", description="Re-check every member's status against the triggers right now")
+@bot.tree.command(name="check_all", description="Re-check every member's status and bio against the triggers right now")
 @app_commands.checks.has_permissions(manage_roles=True)
 async def check_all(interaction: discord.Interaction):
     if interaction.guild is None:
