@@ -21,8 +21,8 @@ Setup
        export DISCORD_BOT_TOKEN="your-token-here"
 
    Optionally configure how often bios are re-checked (see "Bio caveat"
-   below) in minutes (default 15):
-       export BIO_CHECK_INTERVAL_MINUTES="15"
+   below) in minutes (default 5):
+       export BIO_CHECK_INTERVAL_MINUTES="5"
 
 4. Invite the bot with the "applications.commands" and "bot" scopes and
    grant it the "Manage Roles" permission. Make sure the bot's own role
@@ -69,7 +69,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-BIO_CHECK_INTERVAL_MINUTES = int(os.environ.get("BIO_CHECK_INTERVAL_MINUTES", "15"))
+BIO_CHECK_INTERVAL_MINUTES = int(os.environ.get("BIO_CHECK_INTERVAL_MINUTES", "5"))
 
 DATA_FILE = Path(__file__).with_name("triggers.json")
 
